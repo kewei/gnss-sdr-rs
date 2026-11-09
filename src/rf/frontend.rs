@@ -37,10 +37,10 @@ impl DigitalFrontend {
 
             let (mut re_v, mut im_v) = a.deinterleave(b);  // Now re_v and im_v contain the I and Q components of 8 samples separately
  
-            // DC offset removal
-            let (dc_removed_re, dc_removed_im) = self.dc_remove.process_block(re_v, im_v);
-            re_v = dc_removed_re;
-            im_v = dc_removed_im;
+            // // DC offset removal
+            // let (dc_removed_re, dc_removed_im) = self.dc_remove.process_block(re_v, im_v);
+            // re_v = dc_removed_re;
+            // im_v = dc_removed_im;
 
             // Generate 8 indices for the LUT based on the current phase
             let mut indices = [0usize; 8];

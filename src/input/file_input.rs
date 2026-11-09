@@ -52,8 +52,8 @@ pub enum Endianness {
 #[derive(Clone, Debug, Deserialize)]
 pub struct FileInputConfig {
     pub path: String,
-    pub data_layout: SampleLayout,
     pub data_type: DataType,
+    pub data_layout: SampleLayout,
     pub endianness: Endianness,
 }
 

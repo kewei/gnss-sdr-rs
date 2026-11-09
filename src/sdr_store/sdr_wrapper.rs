@@ -60,7 +60,9 @@ pub trait SdrDeviceWrapper {
         Self: Sized {
         let long_args = args.to_string();
         let mut info  = SdrInfo::default();
-        info.long_args = Some(long_args);
+        if !long_args.is_empty() {
+            info.long_args = Some(long_args);
+        }
         info.tuner = args.get("tuner").map(|s| s.to_string());
         info.manufacturer = args.get("manufacturer").map(|s| s.to_string());
         info.model = args.get("model").map(|s| s.to_string());
@@ -236,6 +238,7 @@ impl SdrDeviceWrapper for Device {
         None
     }
 
+    #[allow(unused_variables)]
     fn start_rx_stream(&mut self, time_ns: Option<i64>) -> Result<(), SdrError> {
         Ok(())
     }

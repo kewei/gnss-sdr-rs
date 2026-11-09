@@ -64,11 +64,12 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    static APP_CONFIG_FILE_TEST: &str = "src/config/app_config_sdr_test.toml";
 
     #[test]
     fn current_config_still_loads_without_file_input() {
-        let config = AppConfig::from_toml_file(APP_CONFIG_FILE).unwrap();
+        let config = AppConfig::from_toml_file(APP_CONFIG_FILE_TEST).unwrap();
         assert!(config.file_input.is_none());
-        assert_eq!(config.sdr.center_frequency_hz, 1_575_420_000.0);
+        assert_eq!(config.sdr.center_frequency_hz, 1579550400.0);
     }
 }

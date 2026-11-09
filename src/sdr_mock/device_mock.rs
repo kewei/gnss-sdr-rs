@@ -41,6 +41,8 @@ impl SdrDeviceWrapper for MockDevice {
     fn get_rx_stream_mute(&mut self) -> Option<&mut soapysdr::RxStream<Complex32>> {
         None
     }
+
+    #[allow(unused_variables)]
     fn start_rx_stream(&mut self, time_ns: Option<i64>) -> Result<(), SdrError> {
         Ok(())
     }
@@ -48,10 +50,9 @@ impl SdrDeviceWrapper for MockDevice {
 
 impl MockDevice {
     fn new(args: Args) -> Result<Self, SdrError> {
-        let dev = Device::new(Args::from("")).map_err(|e| SdrError::DeviceError(e.to_string()))?;
         let info = Self::map_args_to_info(args)?;
         Ok(Self {
-            device: Some(dev),
+            device: None,
             sdr_info: info,
             sdr_config: SdrConfig::default(),
         })
@@ -60,8 +61,8 @@ impl MockDevice {
 
 impl RtlSdr<MockDevice> {
     pub fn new(args: Args) -> Result<Self, SdrError> {
-        let dev = MockDevice::new(Args::from("")).map_err(|e| SdrError::DeviceError(e.to_string()))?;
-        let info = MockDevice::map_args_to_info(args)?;
+        let dev = MockDevice::new(args)?;
+        let info = dev.sdr_info.clone();
         Ok(Self {
             device: dev,
             rx_stream: None,

@@ -49,6 +49,7 @@ impl<T> From<PoisonError<T>> for TrackingError {
     }
 }
 
+#[derive(Debug)]
 pub enum TrackingMessage {
     SatelliteLost(u8),
     SatelliteLocked(u8),
@@ -593,6 +594,7 @@ mod tests {
         });
 
         let now = Instant::now();
+        let num_samples = trk_chl.num_samples_per_code;
         trk_chl.update(buf.clone());
         println!("Time for first update: {:?}", now.elapsed());
 
@@ -626,7 +628,7 @@ mod tests {
         let _ = buf.write_samples(&signal_samples);
 
         assert_eq!(buf.get_head(), 3 * signal_samples.len());
-        assert_eq!(trk_chl.next_sample_index, trk_chl.num_samples_per_code);
+        assert_eq!(trk_chl.next_sample_index, num_samples);
 
         let samplers_per_code = trk_chl.num_samples_per_code;
 
@@ -700,6 +702,7 @@ mod tests {
         });
 
         let now = Instant::now();
+        let num_samples = trk_chl.num_samples_per_code;
         trk_chl.update(buf.clone());
         println!("Time for first update: {:?}", now.elapsed());
 
@@ -715,7 +718,7 @@ mod tests {
         let _ = buf.write_samples(&signal_samples);
 
         assert_eq!(buf.get_head(), 3 * signal_samples.len());
-        assert_eq!(trk_chl.next_sample_index, trk_chl.num_samples_per_code);
+        assert_eq!(trk_chl.next_sample_index, num_samples);
 
         let samplers_per_code = trk_chl.num_samples_per_code;
 

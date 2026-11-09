@@ -38,6 +38,7 @@ pub fn app_input(
             if let Err(error) = file_reader.read_to(&mut producer) {
                 eprintln!("File input failed: {error}");
             }
+            
             file_input_finished_clone.store(true, Ordering::Release);
         });
     } else {

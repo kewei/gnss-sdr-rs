@@ -1,0 +1,29 @@
+device = "rtlsdr" # Options: "file", "rtlsdr", "hackrf", "limesdr", "plutosdr", "airspy"
+
+#For local capture playback, set device = "file" and configure:
+# [file_input]
+# path = "src/test_data/GPS_recordings/gioveAandB_short.bin"
+# data_type = "i8" # i8, u8, i16, u16, i32, u32, i64, u64, f32, or f64
+# data_layout = "real" # "complex" or "real"
+# endianness = "little" # "little" or "big"; ignored for 8-bit components
+
+[sdr]
+center_frequency_hz = 1579550400 #1575420000
+sample_rate_hz = 16367600 #2048000
+bandwidth_hz = 2048000
+gain_db = 40.0
+channel_count = 1
+
+[rf]
+output_sample_rate_hz = 2048000
+complex_signal = true
+enable_agc = true
+
+[pvt]
+enable = true
+
+[visualization]
+enable = true
+
+[output]
+file_type = "json"

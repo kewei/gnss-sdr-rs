@@ -23,7 +23,7 @@ use std::fmt;
 const FREQ_SEARCH_ACQUISITION_HZ: f32 = 14e3; // Hz
 const FREQ_SEARCH_STEP_HZ: u16 = 500; // Hz
 pub const PRN_SEARCH_ACQUISITION_TOTAL: u8 = 32; // 32 PRN codes to search
-pub const LONG_SAMPLES_LENGTH: usize = 11; // ms
+pub const LONG_SAMPLES_LENGTH: usize = 5; // ms
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChannelState {
@@ -295,26 +295,31 @@ impl AcquisitionWorker {
         let c_fft = Radix4::new(fft_size, FftDirection::Forward);
 
         c_fft.process(&mut fft_input);
-        let (idx, _) = fft_input.iter().enumerate().max_by(|(_, a), (_, b)| {
-            a.norm_sqr()
-                .partial_cmp(&b.norm_sqr())
-                .expect("Error in finding local max in acquisiton.")
-        })?;
+        let signed_frequency = |idx: usize| {
+            let signed_bin = if idx <= fft_size / 2 {
+                idx as isize
+            } else {
+                idx as isize - fft_size as isize
+            };
 
-        let half_fft_size = (((fft_size + 1) as f32) / 2.0).ceil() as usize;
-
-        let mut frequency = if idx <= half_fft_size {
-            idx as f32 * self.freq_sampling_hz / fft_size as f32
-        } else {
-            (idx as isize - fft_size as isize) as f32 * self.freq_sampling_hz / fft_size as f32
+            signed_bin as f32 * self.freq_sampling_hz / fft_size as f32
         };
+
+        let best_idx = (0..fft_size)
+            .filter(|&idx| {
+                (signed_frequency(idx) - coarse_doppler).abs() <= 2.0 * FREQ_SEARCH_STEP_HZ as f32
+            })
+            .max_by(|&a, &b| {
+                fft_input[a]
+                    .norm_sqr()
+                    .partial_cmp(&fft_input[b].norm_sqr())
+                    .expect("Error in finding local max in acquisition.")
+            })?;
+
+        let frequency = signed_frequency(best_idx);
         *fft_power = fft_input.iter().map(|x| x.norm_sqr()).collect();
 
-        if !self.complex_signal {
-            frequency = coarse_doppler.signum() * frequency.abs();
-        }
-
-        return Some(frequency);
+        Some(frequency)
     }
 
     #[allow(dead_code)]
@@ -406,7 +411,8 @@ pub fn run(
         let doppler_freq =
             -FREQ_SEARCH_ACQUISITION_HZ / 2.0 + i as f32 * FREQ_SEARCH_STEP_HZ as f32;
         doppler_table.push(DopplerShiftTable::new(
-            f_if,
+            // f_if,
+            0.0,
             doppler_freq,
             freq_sampling_hz,
             fft_size,
@@ -435,7 +441,10 @@ pub fn run(
 
     loop {
         let input_finished = pipeline_finished.load(Ordering::Acquire);
-
+        if input_finished {
+            break Ok(());
+        }
+        
         while let Ok(msg) = from_tracking.try_recv() {
             match msg {
                 TrackingMessage::SatelliteLost(prn) => {
@@ -450,7 +459,8 @@ pub fn run(
         acq_manager.update_mode(active_prns.len());
         let (interval_ms, mask) = acq_manager.get_pacing_and_list(&active_prns);
 
-        if !input_finished && last_run.elapsed().as_millis() < interval_ms as u128 {
+        if last_run.elapsed().as_millis() < interval_ms as u128 {
+
             std::thread::sleep(std::time::Duration::from_millis(50));
             continue;
         }
@@ -478,6 +488,7 @@ pub fn run(
                 })
                 .collect();
 
+
             for result in results {
                 let prn = result.prn;
 
@@ -500,9 +511,6 @@ pub fn run(
                 break Ok(());
             }
         } else {
-            if input_finished {
-                break Ok(());
-            }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
@@ -606,7 +614,7 @@ mod tests {
         let mut raw_samples = vec![Complex32::new(0.0, 0.0); MS_SAMPLES];
         raw_samples = raw_bytes
             .iter()
-            .map(|x| Complex32::new((*x as i16) as f32, 0.0))
+            .map(|x| Complex32::new((*x as i8) as f32, 0.0))
             .collect();
 
         return Some((raw_samples, real_signal));

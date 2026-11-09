@@ -6,11 +6,11 @@ pub const LUT_MASK: usize = LUT_SIZE - 1;
 
 #[inline(always)]
 pub fn mix_simd(samples_i: f32x8, samples_q: f32x8, lut_cos:f32x8, lut_sin:f32x8) -> (f32x8, f32x8) {
-    // Complex multiplication: (I + jQ) * (cos - jsin)
+    // Complex multiplication: (I + jQ) * (cos - jsin), here lut_sin is negative from NcoLut
     // Real part: I*cos + Q*sin
     // Imaginary part: Q*cos - I*sin
     let mixed_i = samples_i * lut_cos + samples_q * lut_sin;
-    let mixed_q = samples_i * lut_sin - samples_q * lut_cos;
+    let mixed_q = samples_i * lut_sin + samples_q * lut_cos;
     (mixed_i, mixed_q)
 }
 

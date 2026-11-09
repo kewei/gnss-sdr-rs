@@ -40,7 +40,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rf_multicast_buffer_clone = Arc::clone(&multicast_buffer);
     let rf_input_finished = Arc::clone(&file_input_finished);
     let rf_pipeline_finished = Arc::clone(&pipeline_finished);
-    let rf_finished_buffer = Arc::clone(&multicast_buffer);
     thread::spawn(move || {
         if let Err(error) = rf_thread(
             &rf_config,
@@ -52,16 +51,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ) {
             eprintln!("RF thread failed: {error}");
             rf_pipeline_finished.store(true, Ordering::Release);
-            if let Err(notify_error) = rf_finished_buffer.notify_waiters() {
-                eprintln!("Failed to notify pipeline workers at shutdown: {notify_error}");
-            }
         }
     });
 
     let acquisition_multicast_buffer_clone = Arc::clone(&multicast_buffer);
     let acquisition_pipeline_finished = Arc::clone(&pipeline_finished);
     let acquisition_finished_flag = Arc::clone(&acquisition_finished);
-    let acquisition_finished_buffer = Arc::clone(&multicast_buffer);
     thread::spawn(move || {
         if let Err(error) = do_acquisition::run(
             acquisition_multicast_buffer_clone,
@@ -76,9 +71,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("Acquisition thread failed: {error}");
         }
         acquisition_finished_flag.store(true, Ordering::Release);
-        if let Err(error) = acquisition_finished_buffer.notify_waiters() {
-            eprintln!("Failed to notify tracking thread at acquisition shutdown: {error}");
-        }
     });
 
     let trk_multicast_buffer_clone = Arc::clone(&multicast_buffer);
