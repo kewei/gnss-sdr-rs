@@ -22,8 +22,6 @@ impl GnssSdrRsGui {
 impl eframe::App for GnssSdrRsGui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("GNSS-SDR-RS");
-            ui.separator();
 
             egui::Panel::top("acquisition_panel").show(ui, |ui| {
                 self.acquisition_gui.show(ui);

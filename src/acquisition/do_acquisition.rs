@@ -23,6 +23,7 @@ const FREQ_SEARCH_ACQUISITION_HZ: f32 = 14e3; // Hz
 const FREQ_SEARCH_STEP_HZ: u16 = 500; // Hz
 pub const PRN_SEARCH_ACQUISITION_TOTAL: u8 = 32; // 32 PRN codes to search
 pub const LONG_SAMPLES_LENGTH: usize = 5; // ms
+pub const ACQUISITION_MAG_THRESHOLD: f32 = 10.0; // Threshold for acquisition detection
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChannelState {
@@ -99,7 +100,7 @@ pub struct AcquisitionResult {
     pub code_phase_chips: f32,
     pub carrier_freq: f32,
     pub fs: f32,
-    // pub mag_relative: f32,
+    pub mag_relative: f32,
     pub sample_global_index: usize,
     pub fft_power: Vec<f32>,
     pub fll_mode: bool,
@@ -113,7 +114,7 @@ impl AcquisitionResult {
             code_phase_chips: 0.0,
             carrier_freq: 0.0,
             fs: 0.0,
-            // mag_relative: 0.0,
+            mag_relative: 0.0,
             sample_global_index: 0,
             fft_power: Vec::new(),
             fll_mode: false,
@@ -123,6 +124,7 @@ impl AcquisitionResult {
 
 pub struct AcquisitionWorker {
     prn: u8,
+    mag_relative: f32,
     fft: Arc<dyn Fft<f32>>,
     ifft: Arc<dyn Fft<f32>>,
     fft_size: usize,
@@ -160,6 +162,7 @@ impl AcquisitionWorker {
 
         Self {
             prn: prn,
+            mag_relative: 0.0,
             fft: fft,
             ifft: ifft,
             fft_size: fft_size,
@@ -232,7 +235,7 @@ impl AcquisitionWorker {
                     / self.freq_sampling_hz,
                 carrier_freq: best_coarse_doppler,
                 fs: self.freq_sampling_hz,
-                // mag_relative: global_max_val,
+                mag_relative: self.mag_relative,
                 sample_global_index: local_tail + best_code_phase,
                 fft_power: Vec::new(),
                 fll_mode: false,
@@ -257,15 +260,15 @@ impl AcquisitionWorker {
     }
 
     // SIMD sum
-    fn is_good_satellite(&self, power_results: &[f32], max_val: f32) -> bool {
+    fn is_good_satellite(&mut self, power_results: &[f32], max_val: f32) -> bool {
         let sum_power = power_results
             .chunks_exact(8)
             .map(|chunk| f32x8::from_slice(chunk))
             .fold(f32x8::splat(0.0), |acc, x| acc + x)
             .reduce_sum();
         let avg_power: f32 = (sum_power - max_val) / (self.fft_size - 1) as f32;
-
-        max_val / avg_power > 10.0
+        self.mag_relative = max_val / avg_power;
+        self.mag_relative > ACQUISITION_MAG_THRESHOLD
     }
 
     fn finer_doppler(
@@ -458,39 +461,52 @@ pub fn run(
         if (head.wrapping_sub(samples_integration_size) as isize) >= 0 {
             let local_tail = head.wrapping_sub(samples_integration_size);
             multi_buffer.copy_to_slice(local_tail, &mut chunk_samples);
-            let results: Vec<AcquisitionResult> = workers
+            let search_results = workers
                 .par_iter_mut()
                 .enumerate()
                 .filter_map(|(i, worker)| {
                     let prn = i as u8 + 1;
                     if (mask >> (prn - 1)) & 1 == 1 {
-                        worker.search_satellite(
+                        let result = worker.search_satellite(
                             &chunk_samples,
                             &doppler_table,
                             local_tail,
                             LONG_SAMPLES_LENGTH,
-                        )
+                        );
+                        Some((prn, worker.mag_relative, result))
                     } else {
                         None
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>();
 
 
-            for result in results {
-                let prn = result.prn;
-
-                to_gui
-                    .send(AcquisitionData {
+            for (prn, mag_relative, result) in search_results {
+                let gui_data = if let Some(res) = &result {
+                    AcquisitionData {
                         prn,
-                        fft_power: result.fft_power.clone(),
-                        doppler_hz: result.carrier_freq.clone(),
-                        code_phase: result.code_phase_samples.clone(),
-                    })
+                        fft_power: res.fft_power.clone(),
+                        doppler_hz: res.carrier_freq,
+                        code_phase: res.code_phase_samples,
+                        mag_relative,
+                    }
+                } else {
+                    AcquisitionData {
+                        prn,
+                        fft_power: Vec::new(),
+                        doppler_hz: 0.0,
+                        code_phase: 0,
+                        mag_relative,
+                    }
+                };
+                to_gui
+                    .send(gui_data)
                     .map_err(|_| AcqError("Error in sending AquisitionData to GUI".to_string()))?;
 
-                if to_tracking.send(result).is_ok() {
-                    active_prns.insert(prn);
+                if let Some(res) = result {
+                    if to_tracking.send(res).is_ok() {
+                        active_prns.insert(prn);
+                    }
                 }
             }
 

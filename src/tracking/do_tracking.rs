@@ -548,6 +548,7 @@ mod tests {
             carrier_freq: 2950.0, // We start with a local carrier that is 50 Hz slower than the true signal
             code_phase_samples: 0,
             code_phase_chips: 0.0,
+            mag_relative: 0.0,
             fs: f_sampling,
             sample_global_index: 0,
             fft_power: Vec::new(),
@@ -660,6 +661,7 @@ mod tests {
             sample_global_index: 0,
             fft_power: Vec::new(),
             fll_mode: false,
+            mag_relative: 0.0,
         });
 
         let now = Instant::now();
