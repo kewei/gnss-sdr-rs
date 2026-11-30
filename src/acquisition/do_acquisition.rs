@@ -575,15 +575,13 @@ mod tests {
         assert_eq!(mask, 2040);
     }
 
-    fn get_raw_samples() -> Option<(Vec<Complex32>, bool)> {
+    fn get_raw_samples() -> Option<Vec<Complex32>> {
         let root = env!("CARGO_MANIFEST_DIR");
         let file_path = Path::new(root)
             .join("src")
             .join("test_data")
             .join("GPS_recordings")
             .join("gioveAandB_short.bin");
-
-        let real_signal = true;
 
         let mut file = match File::open(file_path) {
             Ok(f) => f,
@@ -602,7 +600,7 @@ mod tests {
             .map(|x| Complex32::new((*x as i8) as f32, 0.0))
             .collect();
 
-        return Some((raw_samples, real_signal));
+        return Some(raw_samples);
     }
 
     fn get_doppler_table() -> Vec<DopplerShiftTable> {
@@ -628,7 +626,7 @@ mod tests {
     // Checking elapsed time should use "cargo test --release" to get more realistic performance numbers
     #[test]
     fn test_acquisition_with_real_data() {
-        let (raw_samples, real_signal) = get_raw_samples().unwrap();
+        let raw_samples = get_raw_samples().unwrap();
         let doppler_tables = get_doppler_table();
 
         let true_satellites = vec![1, 2, 3, 6, 9, 11, 14, 18, 19, 22, 28, 32];
