@@ -16,7 +16,6 @@ use std::f32::consts::PI;
 use std::simd::f32x8;
 use std::simd::num::SimdFloat;
 use std::sync::{Arc, PoisonError};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::fmt;
 
 // const FFT_LENGTH_MS: u8 = 1;
@@ -127,7 +126,6 @@ pub struct AcquisitionWorker {
     fft: Arc<dyn Fft<f32>>,
     ifft: Arc<dyn Fft<f32>>,
     fft_size: usize,
-    complex_signal: bool,
     scratch_buf: Vec<Complex32>,
     freq_sampling_hz: f32,
     // doppler_table: &DopplerShiftTable,
@@ -137,7 +135,7 @@ pub struct AcquisitionWorker {
 }
 
 impl AcquisitionWorker {
-    pub fn new(prn: u8, fft_size: usize, freq_sampling_hz: f32, complex_signal: bool) -> Self {
+    pub fn new(prn: u8, fft_size: usize, freq_sampling_hz: f32) -> Self {
         let mut planner = FftPlanner::new();
         let fft = planner.plan_fft_forward(fft_size);
         let ifft = planner.plan_fft_inverse(fft_size);
@@ -167,7 +165,6 @@ impl AcquisitionWorker {
             fft_size: fft_size,
             scratch_buf: vec![Complex32::new(0.0, 0.0); scratch_len],
             freq_sampling_hz: freq_sampling_hz,
-            complex_signal: complex_signal,
             // doppler_table: doppler_table.as_slice(),
             ca_code_samples: ca_code_samples,
             ca_code_samples_fft: ca_code_samples_fft,
@@ -395,12 +392,9 @@ impl AcquisitionWorker {
 pub fn run(
     multi_buffer: Arc<MulticastRingBuffer>,
     freq_sampling_hz: f32,
-    f_if: f32,
-    real_signal: bool,
     to_tracking: Sender<AcquisitionResult>,
     from_tracking: Receiver<TrackingMessage>,
     to_gui: std::sync::mpsc::Sender<AcquisitionData>,
-    pipeline_finished: Arc<AtomicBool>,
 ) -> Result<(), AcqError> {
     let capacity = (FREQ_SEARCH_ACQUISITION_HZ as u16 / FREQ_SEARCH_STEP_HZ) as usize + 1;
     let fft_size = (freq_sampling_hz
@@ -430,7 +424,6 @@ pub fn run(
                 prn,
                 fft_size,
                 freq_sampling_hz,
-                real_signal,
             ))
         })
         .collect::<Vec<AcquisitionWorker>>();
@@ -440,11 +433,6 @@ pub fn run(
     let mut last_run = std::time::Instant::now();
 
     loop {
-        let input_finished = pipeline_finished.load(Ordering::Acquire);
-        if input_finished {
-            break Ok(());
-        }
-        
         while let Ok(msg) = from_tracking.try_recv() {
             match msg {
                 TrackingMessage::SatelliteLost(prn) => {
@@ -507,9 +495,6 @@ pub fn run(
             }
 
             last_run = std::time::Instant::now();
-            if input_finished {
-                break Ok(());
-            }
         } else {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -649,7 +634,7 @@ mod tests {
         let true_satellites = vec![1, 2, 3, 6, 9, 11, 14, 18, 19, 22, 28, 32];
         let mut test_prn = 1;
         while test_prn < 33 {
-            let mut worker = AcquisitionWorker::new(test_prn, MS_SAMPLES / NUM_INTEGRATIONS, FS, real_signal);
+            let mut worker = AcquisitionWorker::new(test_prn, MS_SAMPLES / NUM_INTEGRATIONS, FS);
 
             let now = Instant::now();
             let result =
@@ -699,7 +684,6 @@ mod tests {
                 return;
             }
         };
-        let real_signal = true;
 
         let doppler_tables = get_doppler_table();
 
@@ -716,7 +700,7 @@ mod tests {
                 .collect();
             offset += MS_SAMPLES;
 
-            let mut worker = AcquisitionWorker::new(test_prn, MS_SAMPLES / NUM_INTEGRATIONS, FS, real_signal);
+            let mut worker = AcquisitionWorker::new(test_prn, MS_SAMPLES / NUM_INTEGRATIONS, FS);
 
             let result =
                 worker.search_satellite(&raw_samples, &doppler_tables, 0, NUM_INTEGRATIONS);

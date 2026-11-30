@@ -8,7 +8,6 @@ use num_complex::Complex32;
 use ringbuf::traits::{Consumer, Observer};
 use ringbuf::HeapCons;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 static BLOCK_SIZE: usize = 2048;
 
@@ -17,8 +16,6 @@ pub fn rf_thread(
     input_sample_rate: f32,
     sdr_consumer: &mut HeapCons<SampleComplex>,
     shared_ring_buffer: Arc<MulticastRingBuffer>,
-    input_finished: Arc<AtomicBool>,
-    pipeline_finished: Arc<AtomicBool>,
 ) -> Result<(), MulticastRingBuffError> {
     let mut block = [SampleComplex::new(0.0, 0.0); BLOCK_SIZE];
     let mut frontend = DigitalFrontend::new(
@@ -29,16 +26,13 @@ pub fn rf_thread(
 
     loop {
         let available = sdr_consumer.occupied_len();
-        if available < BLOCK_SIZE && !input_finished.load(Ordering::Acquire) {
+        if available < BLOCK_SIZE {
             std::thread::sleep(std::time::Duration::from_millis(5));
             continue;
         }
 
         let mut n_samples = sdr_consumer.pop_slice(&mut block);
         if n_samples == 0 {
-            if input_finished.load(Ordering::Acquire) {
-                break;
-            }
             continue;
         } else {
             if n_samples < BLOCK_SIZE {  // Hit the end of the buffer
@@ -52,9 +46,6 @@ pub fn rf_thread(
         let block_complex = post_process_block(&mut block_planar, BLOCK_SIZE * 2);        
         shared_ring_buffer.write_samples(&block_complex[..n_samples])?;
     }
-
-    pipeline_finished.store(true, Ordering::Release);
-    Ok(())
 }
 
 /// It maps the complex samples to a planar format, where the real and imaginary parts are stored interleaved

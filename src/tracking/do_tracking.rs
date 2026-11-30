@@ -11,7 +11,6 @@ use std::error::Error;
 use std::f32::consts::PI;
 use std::sync::Arc;
 use std::sync::PoisonError;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const LOCK_THRESHOLD: f32 = 15.0;
 const MAX_LOST_EPOCHS: u32 = 20; // ms
@@ -447,61 +446,23 @@ pub fn run(
     acq_to_trk: Receiver<AcquisitionResult>,
     trk_to_acq: Sender<TrackingMessage>,
     fs: f32,
-    pipeline_finished: Arc<AtomicBool>,
-    acquisition_finished: Arc<AtomicBool>,
 ) -> Result<(), TrackingError> {
     let mut manager = TrackingManager::new(acq_to_trk, trk_to_acq, fs);
     loop {
         let mut curr_head = multi_ring_buf.get_head();
         let mut required_idx = manager.next_tracking_index();
-        if pipeline_finished.load(Ordering::Acquire) && required_idx == 0 {
-            manager.receive_acquisition_results();
-            required_idx = manager.next_tracking_index();
-            if required_idx == 0 {
-                if acquisition_finished.load(Ordering::Acquire) {
-                    break Ok(());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                continue;
-            }
-        }
-
-        if pipeline_finished.load(Ordering::Acquire)
-            && (curr_head.wrapping_sub(required_idx) as isize) < 0
-        {
-            manager.receive_acquisition_results();
-            required_idx = manager.next_tracking_index();
-            curr_head = multi_ring_buf.get_head();
-            if (curr_head.wrapping_sub(required_idx) as isize) < 0 {
-                if acquisition_finished.load(Ordering::Acquire) {
-                    break Ok(());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-                continue;
-            }
-        }
-
         if (curr_head.wrapping_sub(required_idx) as isize) < 0 {
             let mut head_guard = multi_ring_buf.notifier.lock()?;
             while (multi_ring_buf
                 .get_head()
                 .wrapping_sub(manager.next_tracking_index()) as isize)
                 < 0
-                && !pipeline_finished.load(Ordering::Acquire)
             {
                 head_guard = multi_ring_buf.condvar.wait(head_guard)?;
             }
 
             curr_head = multi_ring_buf.get_head();
             drop(head_guard);
-            if (curr_head.wrapping_sub(required_idx) as isize) < 0
-                && pipeline_finished.load(Ordering::Acquire)
-            {
-                if acquisition_finished.load(Ordering::Acquire) {
-                    break Ok(());
-                }
-                continue;
-            }
         }
 
         while (curr_head.wrapping_sub(required_idx) as isize) >= 0 {
@@ -790,7 +751,6 @@ mod tests {
             .join("test_data")
             .join("GPS_recordings")
             .join("gioveAandB_short.bin");
-        let real_signal = true;
 
         let mut file = match File::open(file_path.clone()) {
             Ok(f) => f,
@@ -812,7 +772,7 @@ mod tests {
         let doppler_tables = get_doppler_table();
         let prn = 3;
         let mut acq_worker =
-            do_acquisition::AcquisitionWorker::new(prn, MS_SAMPLES / NUM_INTEGRATIONS, FS, real_signal);
+            do_acquisition::AcquisitionWorker::new(prn, MS_SAMPLES / NUM_INTEGRATIONS, FS);
         let aqc_result = acq_worker
             .search_satellite(&buffer, &doppler_tables, 0, NUM_INTEGRATIONS)
             .expect("Failed to acquire satellite");

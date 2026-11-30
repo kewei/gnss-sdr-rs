@@ -14,5 +14,6 @@ logs
 
 
 # Flamegraph
-*.data
+*.data*
 *.svg
+*perf.data.*
