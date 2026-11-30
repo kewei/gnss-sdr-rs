@@ -398,6 +398,7 @@ pub fn run(
     to_tracking: Sender<AcquisitionResult>,
     from_tracking: Receiver<TrackingMessage>,
     to_gui: std::sync::mpsc::Sender<AcquisitionData>,
+    request_gui_repaint: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<(), AcqError> {
     let capacity = (FREQ_SEARCH_ACQUISITION_HZ as u16 / FREQ_SEARCH_STEP_HZ) as usize + 1;
     let fft_size = (freq_sampling_hz
@@ -502,6 +503,7 @@ pub fn run(
                 to_gui
                     .send(gui_data)
                     .map_err(|_| AcqError("Error in sending AquisitionData to GUI".to_string()))?;
+                request_gui_repaint();
 
                 if let Some(res) = result {
                     if to_tracking.send(res).is_ok() {

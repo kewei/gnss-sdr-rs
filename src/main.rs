@@ -2,15 +2,15 @@ use crossbeam_channel;
 use gnss_sdr_rs::acquisition::do_acquisition;
 use gnss_sdr_rs::acquisition::do_acquisition::AcquisitionResult;
 use gnss_sdr_rs::config::app_config::{APP_CONFIG_FILE, AppConfig};
+use gnss_sdr_rs::data::acquisition_data::AcquisitionData;
 use gnss_sdr_rs::input::app_input::app_input;
 use gnss_sdr_rs::rf::rf_thread::rf_thread;
 use gnss_sdr_rs::tracking::do_tracking;
 use gnss_sdr_rs::tracking::do_tracking::TrackingMessage;
 use gnss_sdr_rs::utilities::multicast_ring_buffer::MulticastRingBuffer;
-use gnss_sdr_rs::data::acquisition_data::AcquisitionData;
 use gnss_sdr_rs::visualization::acquisition_gui::AcquisitionGui;
 use gnss_sdr_rs::visualization::app_gui::GnssSdrRsGui;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -28,6 +28,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tx_acq, rx_acq) = crossbeam_channel::unbounded::<AcquisitionResult>();
     let (tx_trk, rx_trk) = crossbeam_channel::unbounded::<TrackingMessage>();
     let (tx_acq_gui, rx_acq_gui) = std::sync::mpsc::channel::<AcquisitionData>();
+    let repaint_context = Arc::new(OnceLock::<eframe::egui::Context>::new());
+    let context_for_repaint = Arc::clone(&repaint_context);
+    let request_gui_repaint: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if let Some(context) = context_for_repaint.get() {
+            context.request_repaint();
+        }
+    });
 
     let sample_rate_hz = app_config.sdr.sample_rate_hz;
     let rf_config = app_config.rf;
@@ -44,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let acquisition_multicast_buffer_clone = Arc::clone(&multicast_buffer);
+    let acquisition_repaint = Arc::clone(&request_gui_repaint);
     thread::spawn(move || {
         if let Err(error) = do_acquisition::run(
             acquisition_multicast_buffer_clone,
@@ -51,6 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tx_acq,
             rx_trk,
             tx_acq_gui,
+            acquisition_repaint,
         ) {
             eprintln!("Acquisition thread failed: {error}");
         }
@@ -68,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let acq_gui = AcquisitionGui::new(rx_acq_gui);
+    let acq_gui = AcquisitionGui::new(rx_acq_gui, repaint_context);
     let app = GnssSdrRsGui::new(acq_gui);
     eframe::run_native("GNSS-SDR-RS", eframe::NativeOptions::default(), Box::new(|_cc| Ok(Box::new(app))))?;
 
