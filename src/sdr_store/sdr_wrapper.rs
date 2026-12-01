@@ -5,7 +5,7 @@ use std::hash::Hash;
 use serde::{Serialize, Deserialize};
 use serde_json::Value;
 use strum_macros::EnumIter;
-use soapysdr::{Args, Device, Direction, RxStream, TxStream, Range};
+use soapysdr::{Args, Device, Direction, RxStream, TxStream, Range, Format};
 use num_complex::Complex32;
 use crate::sdr_store::rtl_sdr::RtlSdr;
 
@@ -204,6 +204,8 @@ pub trait SdrDeviceWrapper {
 
     /// Transmitting samples from the buffer
     fn transmit_samples(&self, buf: &mut [&mut [Complex32]]) -> Result<(), SdrError>;
+
+    fn stream_formats(&self, direction: Direction, channel: usize) -> Result<Vec<Format>, SdrError>;
 }
 
 impl SdrDeviceWrapper for Device {
@@ -241,6 +243,10 @@ impl SdrDeviceWrapper for Device {
     #[allow(unused_variables)]
     fn start_rx_stream(&mut self, time_ns: Option<i64>) -> Result<(), SdrError> {
         Ok(())
+    }
+
+    fn stream_formats(&self, direction: Direction, channel: usize) -> Result<Vec<Format>, SdrError> {
+        Ok(vec![])
     }
 
 }

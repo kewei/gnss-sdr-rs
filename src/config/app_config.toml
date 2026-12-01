@@ -1,4 +1,4 @@
-device = "file" # Options: "file", "rtlsdr", "hackrf", "limesdr", "plutosdr", "airspy"
+device = "rtlsdr" # Options: "file", "rtlsdr", "hackrf", "limesdr", "plutosdr", "airspy"
 
 #For local capture playback, set device = "file" and configure:
 [file_input]
@@ -8,14 +8,14 @@ data_layout = "real" # "complex" or "real"
 endianness = "little" # "little" or "big"; ignored for 8-bit components
 
 [sdr]
-center_frequency_hz = 1579550400 #1575420000
-sample_rate_hz = 16367600 #2048000
+center_frequency_hz = 1575420000 #1579550400 #
+sample_rate_hz = 2048000 #16367600 #
 bandwidth_hz = 2048000
 gain_db = 40.0
 channel_count = 1
 
 [rf]
-output_sample_rate_hz = 16367600 #2048000
+output_sample_rate_hz = 2048000 #16367600 #
 complex_signal = false
 enable_agc = true
 

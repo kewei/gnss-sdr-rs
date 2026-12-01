@@ -2,7 +2,7 @@ use crate::sdr_store::sdr_wrapper::{SdrConfig, SdrDeviceWrapper, SdrError, SdrIn
 use crate::sdr_store::utils::hashmap_to_args;
 use rustfft::num_complex::Complex32;
 use serde_json::Value;
-use soapysdr::{Args, Device, Direction, RxStream, TxStream};
+use soapysdr::{Args, Device, Direction, RxStream, TxStream, Format};
 use std::collections::HashMap;
 use std::thread;
 use std::time;
@@ -161,6 +161,14 @@ impl SdrDeviceWrapper for RtlSdr<Device> {
         n_samples
     }
 
+    fn stream_formats(&self, direction: Direction, channel: usize) -> Result<Vec<Format>, SdrError> {
+        let formats = self
+            .device
+            .stream_formats(Direction::Rx, 0)
+            .map_err(|e| SdrError::DeviceError(e.to_string()))?;
+        Ok(formats)
+    }
+
     #[allow(unused_variables)]
     fn transmit_samples(&self, buf: &mut [&mut [Complex32]]) -> Result<(), SdrError> {
         // Implementation for transmitting samples
@@ -200,7 +208,7 @@ impl RtlSdr<Device> {
             .rx_stream::<Complex32>(chnls)
             .map_err(|e| SdrError::StreamError(e.to_string()))?;
         rx_stream
-            .activate(time_ns)
+            .activate(None)  // Not really support timestamp
             .map_err(|e| SdrError::StreamError(e.to_string()))?;
         self.rx_stream = Some(rx_stream);
         Ok(())

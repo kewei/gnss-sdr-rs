@@ -67,19 +67,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let trk_multicast_buffer_clone = Arc::clone(&multicast_buffer);
     thread::spawn(move || {
-        if let Err(error) = do_tracking::run(
-            trk_multicast_buffer_clone,
-            rx_acq,
-            tx_trk,
-            sample_rate_hz,
-        ) {
+        if let Err(error) =
+            do_tracking::run(trk_multicast_buffer_clone, rx_acq, tx_trk, sample_rate_hz)
+        {
             eprintln!("Tracking thread failed: {error}");
         }
     });
 
     let acq_gui = AcquisitionGui::new(rx_acq_gui, repaint_context);
     let app = GnssSdrRsGui::new(acq_gui);
-    eframe::run_native("GNSS-SDR-RS", eframe::NativeOptions::default(), Box::new(|_cc| Ok(Box::new(app))))?;
+    eframe::run_native(
+        "GNSS-SDR-RS",
+        eframe::NativeOptions::default(),
+        Box::new(|_cc| Ok(Box::new(app))),
+    )?;
 
     Ok(())
 }
