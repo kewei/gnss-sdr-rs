@@ -38,14 +38,13 @@ pub fn app_input(
             file_input_finished_clone.store(true, Ordering::Release);
         });
     } else {
-        let file_input_finished_clone = Arc::clone(&file_input_finished);
         let sdr_clone = app_config.sdr.clone();
+        let capture_config = app_config.capture.clone();
         let device_name = app_config.device.clone();
         thread::spawn(move || {
-            if let Err(error) = sdr_thread(device_name, sdr_clone, &mut producer) {
+            if let Err(error) = sdr_thread(device_name, sdr_clone, capture_config, &mut producer) {
                 eprintln!("SDR thread failed: {error}");
             }
-            file_input_finished_clone.store(true, Ordering::Release);
         });
     }
 

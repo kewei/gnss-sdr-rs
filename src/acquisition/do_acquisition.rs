@@ -19,7 +19,7 @@ use std::sync::{Arc, PoisonError};
 use std::fmt;
 
 // const FFT_LENGTH_MS: u8 = 1;
-const FREQ_SEARCH_ACQUISITION_HZ: f32 = 14e3; // Hz
+const FREQ_SEARCH_ACQUISITION_HZ: f32 = 200e3; // Hz
 const FREQ_SEARCH_STEP_HZ: u16 = 500; // Hz
 pub const PRN_SEARCH_ACQUISITION_TOTAL: u8 = 32; // 32 PRN codes to search
 pub const LONG_SAMPLES_LENGTH: usize = 5; // ms

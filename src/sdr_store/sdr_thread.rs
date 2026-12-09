@@ -1,4 +1,6 @@
 use crate::rf::samples_buffer::SampleComplex;
+use crate::sdr_store::sample_capture::SampleCapture;
+use crate::config::app_config::CaptureConfig;
 use crate::sdr_store::sdr_wrapper::SdrConfig;
 use crate::sdr_store::sdr_wrapper::SdrDeviceWrapper;
 use crate::sdr_store::sdr_wrapper::SdrError;
@@ -16,6 +18,7 @@ const DEV_TIMEOUT: i64 = 100000; // 100ms
 pub fn sdr_thread(
     device: String,
     sdr: SdrConfig,
+    capture_config: CaptureConfig,
     prod: &mut HeapProd<SampleComplex>,
 ) -> Result<(), SdrError> {
     let mut sdr_dev = start_device_with_name(device)?;
@@ -30,9 +33,25 @@ pub fn sdr_thread(
         .map_err(|e| SdrError::StreamError(format!("Failed to get RX stream MTU: {}", e)))?;
     // let num_channels = dev.num_channels(Rx)?;  // Not really matter for GNSS
     let mut buf = vec![Complex32::new(0.0, 0.0); mtu];
+    let mut capture = if capture_config.enabled {
+        Some(SampleCapture::start(
+            sdr.sample_rate_hz,
+            capture_config.duration_seconds,
+            &capture_config.output_directory,
+        ).map_err(|e| {
+            SdrError::OtherError(format!("Failed to start SDR sample capture: {e}"))
+        })?)
+    } else {
+        None
+    };
+
     loop {
         let n_samples = sdr_dev.read_samples(&mut [&mut buf[..]], DEV_TIMEOUT)?;
         if n_samples > 0 {
+            if let Some(capture) = capture.as_mut() {
+                capture.write_samples(&buf[..n_samples]);
+            }
+
             let mut started = 0;
             while started < n_samples {
                 let pushed = prod.push_slice(&buf[started..n_samples]);

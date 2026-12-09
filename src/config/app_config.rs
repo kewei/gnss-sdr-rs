@@ -11,11 +11,31 @@ pub struct AppConfig {
     pub device: String,
     #[serde(default)]
     pub file_input: Option<FileInputConfig>,
+    #[serde(default)]
+    pub capture: CaptureConfig,
     pub sdr: SdrConfig,
     pub rf: RfConfig,
     pub pvt: PvtConfig,
     pub visualization: VisualizationConfig,
     pub output: OutputConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct CaptureConfig {
+    pub enabled: bool,
+    pub duration_seconds: f64,
+    pub output_directory: String,
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            duration_seconds: 1.0,
+            output_directory: "captures".to_string(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, Debug)]
@@ -70,6 +90,7 @@ mod tests {
     fn current_config_still_loads_without_file_input() {
         let config = AppConfig::from_toml_file(APP_CONFIG_FILE_TEST).unwrap();
         assert!(config.file_input.is_none());
+        assert!(!config.capture.enabled);
         assert_eq!(config.sdr.center_frequency_hz, 1579550400.0);
     }
 }

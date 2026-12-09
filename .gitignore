@@ -11,6 +11,7 @@ logs
 .DS_Store
 /target/
 /gen/schemas
+/captures/
 
 
 # Flamegraph

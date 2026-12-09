@@ -46,6 +46,12 @@ impl SdrDeviceWrapper for MockDevice {
     fn start_rx_stream(&mut self, time_ns: Option<i64>) -> Result<(), SdrError> {
         Ok(())
     }
+
+    fn stream_formats(&self, direction: soapysdr::Direction, channel: usize)
+    -> Result<Vec<soapysdr::Format>, SdrError>
+    {
+        Ok(vec![soapysdr::Format::CS8, soapysdr::Format::CF32])
+    }
 }
 
 impl MockDevice {

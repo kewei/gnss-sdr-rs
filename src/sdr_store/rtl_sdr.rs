@@ -2,7 +2,7 @@ use crate::sdr_store::sdr_wrapper::{SdrConfig, SdrDeviceWrapper, SdrError, SdrIn
 use crate::sdr_store::utils::hashmap_to_args;
 use rustfft::num_complex::Complex32;
 use serde_json::Value;
-use soapysdr::{Args, Device, Direction, RxStream, TxStream, Format};
+use soapysdr::{Args, Device, Direction, Format, RxStream, TxStream};
 use std::collections::HashMap;
 use std::thread;
 use std::time;
@@ -140,6 +140,9 @@ impl SdrDeviceWrapper for RtlSdr<Device> {
     }
 
     fn start_rx_stream(&mut self, time_ns: Option<i64>) -> Result<(), SdrError> {
+        self.device()?
+            .write_setting("biastee", "true")
+            .map_err(|e| SdrError::OtherError(format!("Failed to enable bias tee: {}", e)))?;
         self.start_sdr(&[0], time_ns)
     }
 
@@ -161,7 +164,11 @@ impl SdrDeviceWrapper for RtlSdr<Device> {
         n_samples
     }
 
-    fn stream_formats(&self, direction: Direction, channel: usize) -> Result<Vec<Format>, SdrError> {
+    fn stream_formats(
+        &self,
+        _direction: Direction,
+        _channel: usize,
+    ) -> Result<Vec<Format>, SdrError> {
         let formats = self
             .device
             .stream_formats(Direction::Rx, 0)
@@ -208,7 +215,7 @@ impl RtlSdr<Device> {
             .rx_stream::<Complex32>(chnls)
             .map_err(|e| SdrError::StreamError(e.to_string()))?;
         rx_stream
-            .activate(None)  // Not really support timestamp
+            .activate(None) // Not really support timestamp
             .map_err(|e| SdrError::StreamError(e.to_string()))?;
         self.rx_stream = Some(rx_stream);
         Ok(())
@@ -218,6 +225,18 @@ impl RtlSdr<Device> {
     pub fn stop_sdr(&mut self, chnls: &[usize], time_ns: Option<i64>) -> Result<(), SdrError> {
         // Implementation for stopping the RX stream
         Ok(())
+    }
+}
+
+impl<D: SdrDeviceWrapper> Drop for RtlSdr<D> {
+    fn drop(&mut self) {
+        if let Err(e) = self.device.disable_bias_tee() {
+            eprintln!("Failed to disable bias tee: {e}");
+        }
+        if let Some(mut rx_stream) = self.rx_stream.take() {
+            let _ = rx_stream.deactivate(None);
+            drop(rx_stream);
+        }
     }
 }
 

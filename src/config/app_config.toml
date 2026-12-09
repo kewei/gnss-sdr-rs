@@ -1,23 +1,28 @@
-device = "rtlsdr" # Options: "file", "rtlsdr", "hackrf", "limesdr", "plutosdr", "airspy"
+device = "file" # Options: "file", "rtlsdr", "hackrf", "limesdr", "plutosdr", "airspy"
 
 #For local capture playback, set device = "file" and configure:
 [file_input]
-path = "src/test_data/GPS_recordings/gioveAandB_short.bin"
-data_type = "i8" # i8, u8, i16, u16, i32, u32, i64, u64, f32, or f64
-data_layout = "real" # "complex" or "real"
+path = "captures/sdr_iq_1796851543_195908864.cf32"
+data_type = "f32" # i8, u8, i16, u16, i32, u32, i64, u64, f32, or f64
+data_layout = "complex" # "complex" or "real"
 endianness = "little" # "little" or "big"; ignored for 8-bit components
+
+[capture]
+enabled = false
+duration_seconds = 1.0 # seconds
+output_directory = "captures"
 
 [sdr]
 center_frequency_hz = 1575420000 #1579550400 #
 sample_rate_hz = 2048000 #16367600 #
 bandwidth_hz = 2048000
-gain_db = 40.0
+gain_db = 48.0
 channel_count = 1
 
 [rf]
 output_sample_rate_hz = 2048000 #16367600 #
 complex_signal = false
-enable_agc = true
+enable_agc = false
 
 [pvt]
 enable = true
