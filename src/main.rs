@@ -6,6 +6,7 @@ use gnss_sdr_rs::data::acquisition_data::AcquisitionData;
 use gnss_sdr_rs::input::app_input::app_input;
 use gnss_sdr_rs::rf::rf_thread::rf_thread;
 use gnss_sdr_rs::tracking::do_tracking;
+use gnss_sdr_rs::tracking::do_tracking::ToNavMessage;
 use gnss_sdr_rs::tracking::do_tracking::TrackingMessage;
 use gnss_sdr_rs::utilities::multicast_ring_buffer::MulticastRingBuffer;
 use gnss_sdr_rs::visualization::acquisition_gui::AcquisitionGui;
@@ -73,6 +74,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("Tracking thread failed: {error}");
         }
     });
+
+    let trk_to_nav = crossbeam_channel::unbounded::<ToNavMessage>();
 
     let acq_gui = AcquisitionGui::new(rx_acq_gui, repaint_context);
     let app = GnssSdrRsGui::new(acq_gui);

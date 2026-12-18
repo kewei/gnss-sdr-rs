@@ -1,19 +1,23 @@
 use crate::acquisition::do_acquisition::{AcquisitionResult, ChannelState};
 use crate::constants::gps_ca_constants::GPS_CA_CODE_32_PRN;
 use crate::constants::gps_property_constants::{
-    GPS_L1_CA_CODE_LENGTH_CHIPS, GPS_L1_CA_CODE_RATE_CHIPS_PER_S,
+    GPS_L1_CA_CODE_LENGTH_CHIPS, GPS_L1_CA_CODE_PERIOD_S, GPS_L1_CA_CODE_RATE_CHIPS_PER_S,
 };
 use crate::utilities::multicast_ring_buffer::MulticastRingBuffer;
 use crossbeam_channel::{Receiver, Sender};
 use num_complex::Complex32;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
+use std::collections::VecDeque;
 use std::error::Error;
 use std::f32::consts::PI;
 use std::sync::Arc;
 use std::sync::PoisonError;
 
-const LOCK_THRESHOLD: f32 = 15.0;
-const MAX_LOST_EPOCHS: u32 = 20; // ms
+const LOCK_WINDOW_EPOCHS: usize = 20;
+const CN0_MIN_DB_HZ: f32 = 25.0;
+const CARRIER_LOCK_THRESHOLD: f32 = 0.7;
+const MAX_CODE_LOCK_FAIL: u32 = 50;
+const MAX_CARRIER_LOCK_FAIL: u32 = 5000;
 const NUM_OF_CHANNELS: usize = 15;
 static DLL_DUMPING_RATIO: f32 = 0.7;
 static PLL_DUMPING_RATIO: f32 = 0.7;
@@ -31,6 +35,132 @@ static FLL_SUM_CARR: f32 = 0.001;
 // static FLL_DURATION: usize = 200; // ms
 static EARLY_LATE_SPACE: f32 = 0.5;
 pub static LOOP_MS: usize = 10;
+
+#[inline]
+fn costas_phase_error(i: f32, q: f32) -> f32 {
+    (2.0 * i * q).atan2(i * i - q * q) * 0.5
+}
+
+#[inline]
+fn dll_discriminator(i_e: f32, q_e: f32, i_l: f32, q_l: f32) -> f32 {
+    let early = (i_e * i_e + q_e * q_e).sqrt();
+    let late = (i_l * i_l + q_l * q_l).sqrt();
+    if early + late > 0.0 {
+        (early - late) / (early + late)
+    } else {
+        0.0
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LockObservation {
+    i: f32,
+    q: f32,
+    valid: bool,
+}
+
+struct LockMetrics {
+    cn0_db_hz: f32,
+    carrier_lock: f32,
+}
+
+struct LockDetector {
+    window: VecDeque<LockObservation>,
+}
+
+impl LockDetector {
+    fn new() -> Self {
+        Self {
+            window: VecDeque::with_capacity(LOCK_WINDOW_EPOCHS),
+        }
+    }
+
+    fn reset(&mut self) {
+        self.window.clear();
+    }
+
+    fn update(&mut self, i_prompt: f32, q_prompt: f32) -> Option<LockMetrics> {
+        let valid = i_prompt.is_finite() && q_prompt.is_finite();
+        if self.window.len() == LOCK_WINDOW_EPOCHS {
+            self.window.pop_front();
+        }
+        self.window.push_back(LockObservation {
+            i: i_prompt,
+            q: q_prompt,
+            valid,
+        });
+
+        self.metrics()
+    }
+
+    fn metrics(&self) -> Option<LockMetrics> {
+        if self.window.len() < LOCK_WINDOW_EPOCHS {
+            return None;
+        }
+
+        let valid_observations: Vec<_> = self.window.iter().filter(|sample| sample.valid).collect();
+        if valid_observations.is_empty() {
+            return Some(LockMetrics {
+                cn0_db_hz: -100.0,
+                carrier_lock: 0.0,
+            });
+        }
+
+        let count = valid_observations.len() as f64;
+        let mut sum_i = 0.0_f64;
+        let mut sum_q = 0.0_f64;
+        let mut psig = 0.0_f64;
+        let mut m2 = 0.0_f64;
+        let mut m4 = 0.0_f64;
+
+        for sample in &valid_observations {
+            let i = sample.i as f64;
+            let q = sample.q as f64;
+            let power = i * i + q * q;
+            sum_i += i;
+            sum_q += q;
+            psig += i.abs();
+            m2 += power;
+            m4 += power * power;
+        }
+
+        psig = (psig / count).powi(2);
+        m2 /= count;
+        m4 /= count;
+
+        let aux = (2.0 * m2 * m2 - m4).sqrt();
+        let snr = if aux.is_finite() && aux > 0.0 && m2 > aux {
+            aux / (m2 - aux)
+        } else if m2 > psig {
+            psig / (m2 - psig)
+        } else {
+            0.0
+        };
+
+        let cn0_db_hz = if snr > 0.0 {
+            (10.0 * snr.log10() - 10.0 * (GPS_L1_CA_CODE_PERIOD_S as f64).log10()) as f32
+        } else {
+            -100.0
+        };
+
+        let nbd = sum_i * sum_i - sum_q * sum_q;
+        let nbp = sum_i * sum_i + sum_q * sum_q;
+        let carrier_lock = if nbp > 0.0 { (nbd / nbp) as f32 } else { 0.0 };
+
+        Some(LockMetrics {
+            cn0_db_hz,
+            carrier_lock,
+        })
+    }
+}
+
+pub struct ToNavMessage {
+    pub prn: u8,
+    pub carrier_freq: f32,
+    pub code_phase: f32,
+    pub i_prompt: f32,
+    pub global_sample_idx: f32,
+}
 
 #[derive(Debug, Clone)]
 pub struct TrackingError;
@@ -75,13 +205,14 @@ impl LoopFilter {
     }
 }
 
-
 pub struct TrackingChannel {
     pub id: u8,
     pub prn: u8,
     pub ca_code_ed_lt: Vec<i8>,
     pub state: ChannelState,
     pub lost_counter: u32,
+    carrier_lock_fail_counter: u32,
+    code_lock_fail_counter: u32,
     pub fs: f32,
     pub next_sample_index: usize,
     pub num_samples_per_code: usize,
@@ -108,6 +239,7 @@ pub struct TrackingChannel {
 
     pub pll_filter: LoopFilter,
     pub dll_filter: LoopFilter,
+    lock_detector: LockDetector,
     // pub fll_filter: LoopFilter,
     fll_mode: bool, // true: FLL for the first 100-500ms, false: PLL
     smoothed_freq_error: f32,
@@ -124,10 +256,15 @@ impl TrackingChannel {
             ca_code_ed_lt: Vec::with_capacity(GPS_L1_CA_CODE_LENGTH_CHIPS as usize + 2),
             state: ChannelState::Idle,
             lost_counter: 0,
+            carrier_lock_fail_counter: 0,
+            code_lock_fail_counter: 0,
             next_sample_index: 0,
             num_samples_per_code: num_ca_samples,
             ca_code_samples: Vec::with_capacity((1.5 * num_ca_samples as f32).round() as usize), // pre-allocate more samples to avoid frequent resizing during tracking
-            data_samples: vec![Complex32::new(0.0, 0.0); (1.5 * num_ca_samples as f32).round() as usize],
+            data_samples: vec![
+                Complex32::new(0.0, 0.0);
+                (1.5 * num_ca_samples as f32).round() as usize
+            ],
             fs: fs,
             carrier_freq: 0.0,
             acq_carrier_freq: 0.0,
@@ -147,8 +284,9 @@ impl TrackingChannel {
             q_prompt_prev: 0.0,
             pll_filter: LoopFilter::new(PLL_NOISE_BANDWIDTH, PLL_DUMPING_RATIO, PLL_GAIN),
             dll_filter: LoopFilter::new(DLL_NOISE_BANDWIDTH, DLL_DUMPING_RATIO, DLL_GAIN),
+            lock_detector: LockDetector::new(),
             // fll_filter: LoopFilter::new(FLL_NOISE_BANDWIDTH, FLL_DUMPING_RATIO, FLL_GAIN),
-            fll_mode: false,  // Not implemented yet
+            fll_mode: false, // Not implemented yet
             smoothed_freq_error: 0.0,
             fll_counter: 0,
         }
@@ -156,9 +294,17 @@ impl TrackingChannel {
 
     pub fn start(&mut self, result: AcquisitionResult) {
         self.prn = result.prn;
-        self.ca_code_ed_lt.push(GPS_CA_CODE_32_PRN[self.prn as usize - 1][1022]);
-        self.ca_code_ed_lt.extend_from_slice(&GPS_CA_CODE_32_PRN[self.prn as usize - 1]);
-        self.ca_code_ed_lt.push(GPS_CA_CODE_32_PRN[self.prn as usize - 1][0]);
+        self.lost_counter = 0;
+        self.carrier_lock_fail_counter = 0;
+        self.code_lock_fail_counter = 0;
+        self.lock_detector.reset();
+        self.ca_code_ed_lt.clear();
+        self.ca_code_ed_lt
+            .push(GPS_CA_CODE_32_PRN[self.prn as usize - 1][1022]);
+        self.ca_code_ed_lt
+            .extend_from_slice(&GPS_CA_CODE_32_PRN[self.prn as usize - 1]);
+        self.ca_code_ed_lt
+            .push(GPS_CA_CODE_32_PRN[self.prn as usize - 1][0]);
         self.carrier_freq = result.carrier_freq;
         self.acq_carrier_freq = result.carrier_freq;
         // self.fll_mode = result.fll_mode;  // Not implemented yet
@@ -171,7 +317,7 @@ impl TrackingChannel {
     }
 
     // This update takes the buffer data per channel and tracks the processed sample index.
-    // What about another design?: TrackingManager takes the buffer data for all channels, and 
+    // What about another design?: TrackingManager takes the buffer data for all channels, and
     // tracks the buffer head index. Each new ms data most likely does not align with any CA code,
     // then each channel needs to store the leftover sampels from the previous ms data, and combine
     // with the new ms data to form a complete CA code for correlation.
@@ -198,31 +344,52 @@ impl TrackingChannel {
     fn do_work(&mut self) -> Option<TrackingMessage> {
         let (i_p, q_p, i_e, q_e, i_l, q_l) = self.early_late_correlation();
 
-        let power = i_p * i_p + q_p * q_p;
+        let prompt_power = i_p * i_p + q_p * q_p;
+        let early_power = i_e * i_e + q_e * q_e;
+        let late_power = i_l * i_l + q_l * q_l;
+        let side_power = (early_power + late_power) * 0.5;
+        let can_update_loops = prompt_power.is_finite()
+            && side_power.is_finite()
+            && i_e.is_finite()
+            && q_e.is_finite()
+            && i_l.is_finite()
+            && q_l.is_finite();
+        let lock_metrics = self.lock_detector.update(i_p, q_p);
 
-        if power > LOCK_THRESHOLD {
-            self.lost_counter = 0;
+        if can_update_loops {
             self.run_loop_filters(i_p, q_p, i_e, q_e, i_l, q_l);
-            self.next_sample_index += self.num_samples_per_code;
-            self.code_phase_step = self.code_rate / self.fs;
-            self.num_samples_per_code =
-                ((GPS_L1_CA_CODE_LENGTH_CHIPS - self.rem_code_phase) / self.code_phase_step).ceil() as usize; 
-            None
-        } else {
-            self.lost_counter += 1;
-            if self.lost_counter >= MAX_LOST_EPOCHS {
-                self.reset();
-                self.free_data();
-                Some(TrackingMessage::SatelliteLost(self.prn))
-            } else {
-                self.next_sample_index += self.num_samples_per_code;
-                self.code_phase_step = self.code_rate / self.fs;
-                self.num_samples_per_code =
-                    ((GPS_L1_CA_CODE_LENGTH_CHIPS - self.rem_code_phase) / self.code_phase_step).ceil() as usize;
-                self.free_data();
-                None
-            }
         }
+
+        if let Some(metrics) = lock_metrics {
+            if metrics.cn0_db_hz < CN0_MIN_DB_HZ {
+                self.code_lock_fail_counter = self.code_lock_fail_counter.saturating_add(1);
+            } else if self.code_lock_fail_counter > 0 {
+                self.code_lock_fail_counter -= 1;
+            }
+
+            if metrics.carrier_lock < CARRIER_LOCK_THRESHOLD {
+                self.carrier_lock_fail_counter = self.carrier_lock_fail_counter.saturating_add(1);
+            } else if self.carrier_lock_fail_counter > 0 {
+                self.carrier_lock_fail_counter -= 1;
+            }
+
+            self.lost_counter = self.code_lock_fail_counter;
+        }
+
+        if self.code_lock_fail_counter > MAX_CODE_LOCK_FAIL
+            || self.carrier_lock_fail_counter > MAX_CARRIER_LOCK_FAIL
+        {
+            let prn = self.prn;
+            self.reset();
+            return Some(TrackingMessage::SatelliteLost(prn));
+        }
+
+        self.next_sample_index += self.num_samples_per_code;
+        self.code_phase_step = self.code_rate / self.fs;
+        self.num_samples_per_code = ((GPS_L1_CA_CODE_LENGTH_CHIPS - self.rem_code_phase)
+            / self.code_phase_step)
+            .ceil() as usize;
+        None
     }
 
     // pub fn get_phases_lut(&mut self) {
@@ -253,8 +420,8 @@ impl TrackingChannel {
 
             self.data_samples[i] = self.data_samples[i] * Complex32::new(cos_p, sin_p);
         }
-        self.carrier_phase =
-            (self.carrier_phase + self.num_samples_per_code as f32 * phase_step).rem_euclid(2.0 * PI);
+        self.carrier_phase = (self.carrier_phase + self.num_samples_per_code as f32 * phase_step)
+            .rem_euclid(2.0 * PI);
 
         let mut i_p = 0.0_f32;
         let mut q_p = 0.0_f32;
@@ -279,7 +446,8 @@ impl TrackingChannel {
         }
 
         self.rem_code_phase = (self.rem_code_phase
-            + self.code_phase_step * self.num_samples_per_code as f32) - GPS_L1_CA_CODE_LENGTH_CHIPS;
+            + self.code_phase_step * self.num_samples_per_code as f32)
+            - GPS_L1_CA_CODE_LENGTH_CHIPS;
 
         self.i_prompt = i_p;
         self.q_prompt = q_p;
@@ -295,10 +463,9 @@ impl TrackingChannel {
     pub fn run_loop_filters(&mut self, i_p: f32, q_p: f32, i_e: f32, q_e: f32, i_l: f32, q_l: f32) {
         if self.fll_mode {
             if self.i_prompt_prev == 0.0 && self.q_prompt_prev == 0.0 {
-               self.i_prompt_prev = i_p;
+                self.i_prompt_prev = i_p;
                 self.q_prompt_prev = q_p;
-            }
-            else {
+            } else {
                 let cross_mult = self.i_prompt_prev * q_p - self.q_prompt_prev * i_p;
                 let dot_mult = self.i_prompt_prev * i_p + self.q_prompt_prev * q_p;
                 let raw_fll_err = if cross_mult.abs() > 1e-6 {
@@ -307,7 +474,8 @@ impl TrackingChannel {
                     0.0
                 };
                 // Moving average to smooth the frequency error, and a counter to determine when to switch from FLL to PLL
-                self.smoothed_freq_error = 0.05 * raw_fll_err.abs() + 0.95 * self.smoothed_freq_error;
+                self.smoothed_freq_error =
+                    0.05 * raw_fll_err.abs() + 0.95 * self.smoothed_freq_error;
 
                 if self.smoothed_freq_error < 30.0 {
                     self.fll_counter += 1;
@@ -326,22 +494,15 @@ impl TrackingChannel {
                 }
             }
         } else {
-            let pll_err = q_p.atan2(i_p) / (2.0 * PI);
+            let pll_err = costas_phase_error(i_p, q_p) / (2.0 * PI);
             self.carrier_nco += self
                 .pll_filter
                 .update(pll_err, self.carrier_error, PLL_SUM_CARR);
             self.carrier_error = pll_err;
-            self.carrier_freq = self.acq_carrier_freq + self.carrier_nco; 
+            self.carrier_freq = self.acq_carrier_freq + self.carrier_nco;
         }
 
-        let pow_e = (i_e.powi(2) + q_e.powi(2)).sqrt();
-        let pow_l = (i_l.powi(2) + q_l.powi(2)).sqrt();
-
-        let dll_err = if (pow_e + pow_l) != 0.0 {
-            (pow_e - pow_l) / (pow_e + pow_l)
-        } else {
-            0.0
-        };
+        let dll_err = dll_discriminator(i_e, q_e, i_l, q_l);
 
         self.code_nco += self
             .dll_filter
@@ -350,18 +511,15 @@ impl TrackingChannel {
         self.code_rate = GPS_L1_CA_CODE_RATE_CHIPS_PER_S - self.code_nco;
     }
 
-    fn free_data(&mut self) {
-        self.data_samples.clear();
-        self.ca_code_samples.clear();
-        self.cos_p.clear();
-        self.sin_p.clear();
-    }
-
     pub fn reset(&mut self) {
         self.prn = 0;
         self.state = ChannelState::Idle;
         self.lost_counter = 0;
+        self.carrier_lock_fail_counter = 0;
+        self.code_lock_fail_counter = 0;
         self.next_sample_index = 0;
+        self.lock_detector.reset();
+        self.ca_code_ed_lt.clear();
         self.carrier_freq = 0.0;
         self.carrier_phase = 0.0;
         self.carrier_error = 0.0;
@@ -372,6 +530,8 @@ impl TrackingChannel {
         self.code_rate = GPS_L1_CA_CODE_RATE_CHIPS_PER_S;
         self.i_prompt = 0.0;
         self.q_prompt = 0.0;
+        self.i_prompt_prev = 0.0;
+        self.q_prompt_prev = 0.0;
         self.pll_filter = LoopFilter::new(PLL_NOISE_BANDWIDTH, PLL_DUMPING_RATIO, PLL_GAIN);
         self.dll_filter = LoopFilter::new(DLL_NOISE_BANDWIDTH, DLL_DUMPING_RATIO, DLL_GAIN);
         // self.fll_filter = LoopFilter::new(FLL_NOISE_BANDWIDTH, FLL_DUMPING_RATIO, FLL_GAIN);
@@ -530,12 +690,11 @@ mod tests {
     fn test_pll_frequency_pull_in() {
         let prn = 2;
         let f_sampling = 4_096_000.0;
-        let mock_ca_code =
-            ca_code::generate_ca_code_samples(prn, GPS_L1_CA_CODE_RATE_CHIPS_PER_S, f_sampling);
+        let mock_ca_code = &GPS_CA_CODE_32_PRN[prn as usize - 1];
 
         let true_doppler = 3000.0;
         let signal_samples =
-            generate_synthetic_signal(&mock_ca_code, true_doppler, 0.0, 0.0, f_sampling);
+            generate_synthetic_signal(mock_ca_code, true_doppler, 0.0, 0.0, f_sampling);
 
         let buf = Arc::new(MulticastRingBuffer::new(8 * signal_samples.len()));
         let _ = buf.write_samples(&signal_samples);
@@ -725,6 +884,96 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_lock_detector_tracks_signal_and_reports_loss() {
+        let fs = 4_096_000.0;
+        let prn = 3;
+        let ca_code = &GPS_CA_CODE_32_PRN[prn as usize - 1];
+        let signal = generate_synthetic_signal(ca_code, 0.0, 0.0, 0.0, fs);
+        let mut channel = TrackingChannel::new(0, fs);
+        channel.start(AcquisitionResult {
+            prn,
+            carrier_freq: 0.0,
+            code_phase_samples: 0,
+            code_phase_chips: 0.0,
+            mag_relative: 0.0,
+            fs,
+            sample_global_index: 0,
+            fft_power: Vec::new(),
+            fll_mode: false,
+        });
+
+        for epoch in 0..(LOCK_WINDOW_EPOCHS + 5) {
+            let sample_count = channel.num_samples_per_code;
+            channel.data_samples[..sample_count].copy_from_slice(&signal[..sample_count]);
+            if epoch % 2 == 1 {
+                for sample in &mut channel.data_samples[..sample_count] {
+                    *sample = -*sample;
+                }
+            }
+            assert!(channel.do_work().is_none());
+            assert!(channel.state == ChannelState::Tracking(prn));
+            assert!(channel.carrier_error.abs() < 0.01);
+        }
+
+        let mut lost = false;
+        for epoch in 0..100 {
+            channel.data_samples.fill(Complex32::new(0.0, 0.0));
+            let message = channel.do_work();
+            if matches!(message, Some(TrackingMessage::SatelliteLost(lost_prn)) if lost_prn == prn)
+            {
+                lost = true;
+                break;
+            }
+            assert!(message.is_none(), "unexpected result at epoch {epoch}");
+        }
+
+        assert!(lost, "channel did not report loss after zero-signal epochs");
+        assert_eq!(channel.state, ChannelState::Idle);
+        assert!(channel.data_samples.len() >= channel.num_samples_per_code);
+        assert!(channel.ca_code_ed_lt.is_empty());
+    }
+
+    #[test]
+    fn test_lock_detector_estimates_cn0_and_carrier_lock() {
+        let mut detector = LockDetector::new();
+        let mut metrics = None;
+
+        for i in 0..LOCK_WINDOW_EPOCHS {
+            let i_prompt = if i % 2 == 0 { 2.0 } else { 1.0 };
+            metrics = detector.update(i_prompt, 0.1);
+        }
+
+        let metrics = metrics.expect("A full lock window should produce metrics");
+        assert!(metrics.cn0_db_hz.is_finite());
+        assert!(metrics.carrier_lock >= CARRIER_LOCK_THRESHOLD);
+
+        let mut no_signal_detector = LockDetector::new();
+        let mut no_signal_metrics = None;
+        for _ in 0..LOCK_WINDOW_EPOCHS {
+            no_signal_metrics = no_signal_detector.update(0.0, 0.0);
+        }
+        let no_signal_metrics =
+            no_signal_metrics.expect("A full noise window should produce metrics");
+        assert_eq!(no_signal_metrics.cn0_db_hz, -100.0);
+        assert_eq!(no_signal_metrics.carrier_lock, 0.0);
+    }
+
+    #[test]
+    fn test_lock_detector_excludes_invalid_samples_from_metrics() {
+        let mut detector = LockDetector::new();
+        for _ in 0..LOCK_WINDOW_EPOCHS - 1 {
+            detector.update(10.0, 0.1);
+        }
+
+        let metrics = detector
+            .update(f32::NAN, 0.1)
+            .expect("A full lock window should produce metrics");
+
+        assert!(metrics.cn0_db_hz.is_finite());
+        assert!(metrics.carrier_lock >= CARRIER_LOCK_THRESHOLD);
+    }
+
     fn get_doppler_table() -> Vec<DopplerShiftTable> {
         let doppler_start = -7000.0;
         let doppler_end = 7000.0;
@@ -827,23 +1076,32 @@ mod tests {
             offset += trk_channel.num_samples_per_code;
             trk_channel.do_work();
 
-            assert!(
-                trk_channel.i_prompt.powi(2) + trk_channel.q_prompt.powi(2) > LOCK_THRESHOLD,
-                "Tracking lost: Prompt power below threshold"
-            );
-            if i >= 80 && i < 100{
+            assert!(trk_channel.is_active(), "Tracking lost unexpectedly");
+            if i >= 80 && i < 100 {
                 prompt_i.push(trk_channel.i_prompt);
                 prompt_q.push(trk_channel.q_prompt);
                 // doppler_history.push(trk_channel.carrier_freq);
                 code_rate_history.push(trk_channel.code_rate);
                 carr_error.push(trk_channel.carrier_error);
-                code_error .push(trk_channel.code_error);
+                code_error.push(trk_channel.code_error);
                 carr_nco.push(trk_channel.carrier_nco);
                 code_nco.push(trk_channel.code_nco);
                 rem_carr_phase.push(trk_channel.carrier_phase);
                 rem_code_phase.push(trk_channel.rem_code_phase);
             }
         }
+
+        let lock_metrics = trk_channel
+            .lock_detector
+            .metrics()
+            .expect("Real-data tracking should fill the lock-quality window");
+        assert!(
+            lock_metrics.cn0_db_hz >= CN0_MIN_DB_HZ
+                && lock_metrics.carrier_lock >= CARRIER_LOCK_THRESHOLD,
+            "Real signal failed lock checks: C/N0={:.1} dB-Hz, carrier lock={:.2}",
+            lock_metrics.cn0_db_hz,
+            lock_metrics.carrier_lock,
+        );
 
         println!("prompt I: {:?}", prompt_i);
         println!("prompt Q: {:?}", prompt_q);
@@ -852,18 +1110,9 @@ mod tests {
         //     doppler_history
         // );
 
-        println!(
-            "carrier error : {:?}",
-            carr_error
-        );
-        println!(
-            "carrier NCO : {:?}",
-            carr_nco
-        );
-        println!(
-            "remaining carrier phase : {:?}",
-            rem_carr_phase
-        );
+        println!("carrier error : {:?}", carr_error);
+        println!("carrier NCO : {:?}", carr_nco);
+        println!("remaining carrier phase : {:?}", rem_carr_phase);
         println!(
             "code rate (should be close to {}MHz): {:?}MHz",
             GPS_L1_CA_CODE_RATE_CHIPS_PER_S / 1_000_000.0,
@@ -872,17 +1121,8 @@ mod tests {
                 .map(|r| r / 1_000_000.0)
                 .collect::<Vec<f32>>()
         );
-        println!(
-            "code NCO : {:?}",
-            code_nco
-        );
-        println!(
-            "remaining code phase : {:?}",
-            rem_code_phase
-        );
-         println!(
-            "code error: {:?}",
-            code_error
-        );
+        println!("code NCO : {:?}", code_nco);
+        println!("remaining code phase : {:?}", rem_code_phase);
+        println!("code error: {:?}", code_error);
     }
 }

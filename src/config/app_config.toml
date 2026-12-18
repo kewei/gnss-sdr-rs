@@ -13,14 +13,14 @@ duration_seconds = 1.0 # seconds
 output_directory = "captures"
 
 [sdr]
-center_frequency_hz = 1575420000 #1579550400 #
-sample_rate_hz = 2048000 #16367600 #
+center_frequency_hz = 1575420000 #1579550400
+sample_rate_hz = 2048000 #16367600
 bandwidth_hz = 2048000
 gain_db = 48.0
 channel_count = 1
 
 [rf]
-output_sample_rate_hz = 2048000 #16367600 #
+output_sample_rate_hz = 2048000 #16367600
 complex_signal = false
 enable_agc = false
 
