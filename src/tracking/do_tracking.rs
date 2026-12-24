@@ -3,6 +3,7 @@ use crate::constants::gps_ca_constants::GPS_CA_CODE_32_PRN;
 use crate::constants::gps_property_constants::{
     GPS_L1_CA_CODE_LENGTH_CHIPS, GPS_L1_CA_CODE_PERIOD_S, GPS_L1_CA_CODE_RATE_CHIPS_PER_S,
 };
+use crate::constants::gnss::{GnssSignal, SatelliteId};
 use crate::utilities::multicast_ring_buffer::MulticastRingBuffer;
 use crossbeam_channel::{Receiver, Sender};
 use num_complex::Complex32;
@@ -154,12 +155,33 @@ impl LockDetector {
     }
 }
 
-pub struct ToNavMessage {
-    pub prn: u8,
-    pub carrier_freq: f32,
-    pub code_phase: f32,
-    pub i_prompt: f32,
-    pub global_sample_idx: f32,
+pub struct TrackToNav {
+    pub satellite_id: SatelliteId,
+    pub carrier_freq: Vec<f32>,
+    pub code_phase: Vec<f32>,
+    pub i_prompt: Vec<f32>,
+    pub q_prompt: Vec<f32>,
+
+    pub sample_idx: Vec<u64>,
+
+    pub cn0_db_hz: f32,
+    pub tracking_locked: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrackToMeasurement {
+    pub satellite_id: SatelliteId,
+    pub signal: GnssSignal,
+
+    pub pseudorange: Option<f64>,
+    pub carrier_phase_cycles: f64,
+    pub doppler_hz: f64,
+
+    pub sample_counter: u64,
+    pub integration_time_ms: u32,
+
+    pub cn0_db_hz: f32,
+    pub tracking_locked: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -605,6 +627,8 @@ pub fn run(
     multi_ring_buf: Arc<MulticastRingBuffer>,
     acq_to_trk: Receiver<AcquisitionResult>,
     trk_to_acq: Sender<TrackingMessage>,
+    tx_trk_to_nav: Sender<TrackToNav>,
+    tx_trk_to_meas: Sender<TrackToMeasurement>,
     fs: f32,
 ) -> Result<(), TrackingError> {
     let mut manager = TrackingManager::new(acq_to_trk, trk_to_acq, fs);
